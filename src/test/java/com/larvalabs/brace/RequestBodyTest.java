@@ -338,4 +338,38 @@ class RequestBodyTest {
         assertEquals("a.txt:file-bytes", responseBody(raw));
     }
 
+
+    // --- A body the client breaks (bad chunking, or cut short) is a 400, not a 500 that records
+    // an error: a scanner sending GET /page with a broken body filed a framework error per path ---
+
+    @Test
+    void malformedChunkedBodyIsBadRequest() throws Exception {
+        int before = app.stats().recentErrors().size();
+        String raw = sendRaw(port, "GET /echo HTTP/1.1\r\nHost: localhost\r\n"
+            + "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            + "zz\r\nhello\r\n0\r\n\r\n");
+        assertEquals(400, Integer.parseInt(raw.substring(9, 12)), raw);
+        assertEquals(before, app.stats().recentErrors().size(), "no error recorded");
+    }
+
+    @Test
+    void bodyCutShortIsBadRequest() throws Exception {
+        int before = app.stats().recentErrors().size();
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("localhost", port), 8_000);
+            socket.setSoTimeout(8_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(("GET /echo HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\n"
+                + "Content-Length: 50\r\nConnection: close\r\n\r\nonly ten b").getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            socket.shutdownOutput(); // the client goes away before sending the declared 50 bytes
+            String raw = readAll(socket.getInputStream());
+            if (!raw.isEmpty()) {
+                assertEquals(400, Integer.parseInt(raw.substring(9, 12)), raw);
+            }
+        }
+        // Whether or not a response reached the client, no framework error was recorded.
+        Thread.sleep(200);
+        assertEquals(before, app.stats().recentErrors().size(), "no error recorded");
+    }
 }
