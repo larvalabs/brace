@@ -2471,8 +2471,30 @@ public class BraceHandler extends org.eclipse.jetty.server.Handler.Abstract {
             throw e;
         } catch (Exception e) {
             if (isSizeViolation(e)) throw new PayloadTooLargeException();
+            // A body the client broke (cut short, bad chunk framing) is a 400 that records no
+            // error, like a bad percent-escape: as a 500, any client could file a framework error
+            // on every path just by sending a GET with a truncated body.
+            if (isClientBodyFailure(e)) throw new MalformedRequestException("Malformed or incomplete request body", e);
             throw new RuntimeException("Failed to read request body", e);
         }
+    }
+
+    /**
+     * Whether a body-read failure is the client's doing: Jetty reports a body that ended early
+     * as an {@link org.eclipse.jetty.io.EofException} ({@code HttpEofException: Early EOF}), and
+     * bad framing as an {@link org.eclipse.jetty.http.HttpException} with a 4xx code
+     * ({@code BadMessageException}). Anything else (a multipart spill that can't write to disk)
+     * stays a 500.
+     */
+    static boolean isClientBodyFailure(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof org.eclipse.jetty.io.EofException) return true;
+            if (t instanceof org.eclipse.jetty.http.HttpException he) {
+                int code = he.getCode();
+                if (code >= 400 && code < 500) return true;
+            }
+        }
+        return false;
     }
 
     /**
